@@ -1,6 +1,6 @@
 //@version=6
-indicator("Fib v0", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 1010)
- 
+indicator("Buy and Sell Structures", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 1010)
+
 // BUY STRUCTURE
 //   1. Initial break: a green candle closes above the open of the lowest red candle.
 //      Lowest red candle = the red candle with the lowest close (wicks are ignored).
@@ -17,32 +17,50 @@ indicator("Fib v0", overlay = true, max_boxes_count = 500, max_lines_count = 500
 //   even if its wick went past Fibonacci 0 of the older one.
 //   Invalidated: a candle closes below Fibonacci 0. The structure and its zones are removed,
 //   and the previous buy structure below that is still valid takes its place.
+//   Golden ratio zone (0.618 to 0.382): removed on its own once a later candle closes below it.
+//   The 0.236 to 0 zone ends at Fibonacci 0, so it is removed when the structure is invalidated.
 //
 // SELL STRUCTURE is the exact mirror.
 //
 // Everything is confirmed on candle close. If a structure completes before the 3 candles
 // to the right have closed, Fibonacci 0 can still move until they do. After that it is fixed.
- 
+
 // ───────────── Settings ─────────────
 string GROUP_RULES = "Structure rules"
 string GROUP_LOOK  = "Display"
+string GROUP_FRAMES = "Timeframe zones to show on this chart"
 string GROUP_FIBONACCI = "Fibonacci values to show"
 string GROUP_TABLE = "Timeframe table"
- 
+
 int swingBars = input.int(10, "Lowest / highest candle lookback", minval = 1, maxval = 500, group = GROUP_RULES, tooltip = "Buy: the red candle must have the lowest close of all red candles in this many bars.\nSell: the green candle must have the highest close of all green candles in this many bars.\nHigher number = fewer, bigger structures.")
 int searchBars = input.int(300, "Maximum bars to look left for resistance / support", minval = 5, maxval = 1000, group = GROUP_RULES)
 int wickBars = input.int(3, "Candles to check on each side for Fibonacci 0", minval = 0, maxval = 50, group = GROUP_RULES)
- 
+
 bool showBuy = input.bool(true, "Show buy structures", group = GROUP_LOOK)
 bool showSell = input.bool(true, "Show sell structures", group = GROUP_LOOK)
 bool latestOnly = input.bool(true, "Only show the latest buy and sell structure", group = GROUP_LOOK, tooltip = "On: whichever timeframe you open, the chart shows 1 buy structure and 1 sell structure: the most recent ones that are still valid.\nOff: the chart shows as many valid structures as you set below.")
-int keepCount = input.int(3, "Structures to show for each side (when the option above is off)", minval = 1, maxval = 18, group = GROUP_LOOK)
+int keepCount = input.int(3, "Structures to show for each side (when the option above is off)", minval = 1, maxval = 12, group = GROUP_LOOK)
 int showCount = latestOnly ? 1 : keepCount
+bool removeGolden = input.bool(true, "Remove the golden ratio zone (0.618 to 0.382) once a candle closes past it", group = GROUP_LOOK, tooltip = "Buy: removed when a candle closes below the zone. Sell: removed when a candle closes above the zone.\nEach structure uses the candles of its own timeframe. The rest of the structure stays until it is invalidated.")
 bool showSteps = input.bool(true, "Show step labels", group = GROUP_LOOK)
 color buyColor = input.color(color.blue, "Buy colour", group = GROUP_LOOK)
 color sellColor = input.color(color.red, "Sell colour", group = GROUP_LOOK)
 int zoneFade = input.int(80, "Zone transparency", minval = 0, maxval = 100, group = GROUP_LOOK)
- 
+
+bool showCurrent = input.bool(true, "Current timeframe", group = GROUP_FRAMES, tooltip = "The structures of the timeframe you have open.")
+bool zonesMinute1 = input.bool(false, "M1", group = GROUP_FRAMES, tooltip = "Tick a timeframe to lay its selected buy and sell zones over this chart. Each zone has its timeframe written inside.\nThe timeframe you have open is not drawn twice.")
+bool zonesMinute5 = input.bool(false, "M5", group = GROUP_FRAMES)
+bool zonesMinute15 = input.bool(false, "M15", group = GROUP_FRAMES)
+bool zonesMinute30 = input.bool(false, "M30", group = GROUP_FRAMES)
+bool zonesHour1 = input.bool(false, "H1", group = GROUP_FRAMES)
+bool zonesHour4 = input.bool(false, "H4", group = GROUP_FRAMES)
+bool zonesDay1 = input.bool(false, "D", group = GROUP_FRAMES)
+bool zonesWeek1 = input.bool(false, "W", group = GROUP_FRAMES)
+bool zonesMonth1 = input.bool(false, "M", group = GROUP_FRAMES)
+bool removeCrossed = input.bool(true, "Remove higher timeframe zones once the current timeframe closes past them", group = GROUP_FRAMES, tooltip = "Example on M30: an M30 candle closes below an H4 buy zone, but the H4 candle is still open. The zone is removed from this chart, and the next valid H4 buy zone below price is shown.\nSells are the mirror: zones below price are removed and the next valid zone above is shown.")
+bool hideHigher = input.bool(false, "Hide all timeframes above the current timeframe", group = GROUP_FRAMES, tooltip = "On: ticked timeframes higher than the one you have open are never drawn. Example: on M30, the zones of H1, H4, D, W and M are hidden.\nOff: every ticked timeframe is drawn.\nThe table always shows all timeframes.")
+bool frameLines = input.bool(false, "Fibonacci lines on the other timeframes too", group = GROUP_FRAMES, tooltip = "Off: only the 2 zones are drawn for the other timeframes.\nOn: the ticked Fibonacci values are drawn as well.")
+
 bool show0_0 = input.bool(true, "0", group = GROUP_FIBONACCI, tooltip = "Each tick box shows or hides the line and number for that value. The coloured zones stay on the chart.")
 bool show0_236 = input.bool(true, "0.236", group = GROUP_FIBONACCI)
 bool show0_382 = input.bool(true, "0.382", group = GROUP_FIBONACCI)
@@ -53,12 +71,12 @@ bool show1_618 = input.bool(true, "1.618", group = GROUP_FIBONACCI)
 bool show2_618 = input.bool(true, "2.618", group = GROUP_FIBONACCI)
 bool show3_618 = input.bool(true, "3.618", group = GROUP_FIBONACCI)
 bool show4_236 = input.bool(true, "4.236", group = GROUP_FIBONACCI)
- 
+
 bool showTable = input.bool(true, "Show table", group = GROUP_TABLE)
 string tablePlace = input.string(position.top_right, "Table starting position", options = [position.top_left, position.top_center, position.top_right, position.middle_left, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = GROUP_TABLE)
 int tableSide = input.int(0, "Move away from the left or right edge (percent)", minval = 0, maxval = 90, group = GROUP_TABLE, tooltip = "0 keeps the table at the edge. A higher number moves it towards the other side of the chart.\nWorks with every starting position except top_center and bottom_center.")
 int tableVertical = input.int(0, "Move away from the top or bottom edge (percent)", minval = 0, maxval = 90, group = GROUP_TABLE, tooltip = "0 keeps the table at the edge. A higher number moves it towards the middle and then the other end of the chart.\nWorks with every starting position except middle_left and middle_right.")
- 
+
 var array<float> RATIOS = array.new<float>()
 if barstate.isfirst
     if show0_0
@@ -81,7 +99,7 @@ if barstate.isfirst
         RATIOS.push(3.618)
     if show4_236
         RATIOS.push(4.236)
- 
+
 // ───────────── Structure rules ─────────────
 // side = 1 for buy, -1 for sell. Sell prices are flipped to negative inside the rules,
 // so the same buy rules find the mirrored sell structure.
@@ -95,7 +113,8 @@ type Structure
     int initialTime
     int breakTime
     int breakBar
- 
+    float furthestClose = 1e15      // lowest close (highest for sells) since the structure completed
+
 type Progress
     int stage = 0                   // 0 = waiting for initial break, 1 = waiting for candle break
     float originOpen = na           // open of the lowest red (highest green) candle
@@ -109,11 +128,11 @@ type Progress
     array<Structure> valid          // completed structures that are not invalidated, oldest first
     Structure current               // the selected one: the most recent
     float guard = na                // the first Fibonacci 0 that price would close past
- 
+
 // Lowest close of the red candles (highest close of the green candles) in the lookback
 closeLimit(int side) =>
     ta.lowest(side * close < side * open ? side * close : 1e15, swingBars)
- 
+
 // Applies the rules to the candle that is "back" candles ago. Returns true when a structure completes.
 checkCandle(Progress s, int side, int back, float limit) =>
     int bar = bar_index - back
@@ -121,7 +140,7 @@ checkCandle(Progress s, int side, int back, float limit) =>
     float c = side * close[back]
     float w = side == 1 ? low[back] : -high[back]
     bool completed = false
- 
+
     if c < o and c <= limit and (na(s.originClose) or c < s.originClose)
         // New lowest red (highest green) candle: start again from it
         s.stage := 0
@@ -162,7 +181,7 @@ checkCandle(Progress s, int side, int back, float limit) =>
             s.stage := 0
             s.originClose := na
     completed
- 
+
 // Selects the most recent valid structure and refreshes the first price that would invalidate one
 refresh(Progress s) =>
     s.guard := na
@@ -171,10 +190,10 @@ refresh(Progress s) =>
     s.current := na
     if s.valid.size() > 0
         s.current := s.valid.last()
- 
+
 newProgress() =>
     Progress.new(valid = array.new<Structure>())
- 
+
 copyProgress(Progress source) =>
     Progress result = Progress.copy(source)
     result.valid := array.new<Structure>()
@@ -182,14 +201,18 @@ copyProgress(Progress source) =>
         result.valid.push(Structure.copy(item))
     refresh(result)
     result
- 
+
+// False once a candle has closed past the golden ratio zone (when that setting is on)
+hasGoldenZone(Structure s) =>
+    not removeGolden or s.furthestClose >= s.zeroPrice + (s.onePrice - s.zeroPrice) * 0.382
+
 // Handles one closed candle: invalidation first, then Fibonacci 0 updates, then new structures
 processCandle(Progress s, int side, int back, float limit) =>
     int bar = bar_index - back
     float c = side * close[back]
     float w = side == 1 ? low[back] : -high[back]
     bool changed = false
- 
+
     // A close past Fibonacci 0 invalidates the structure
     if s.valid.size() > 0 and c < s.guard
         for i = s.valid.size() - 1 to 0
@@ -197,7 +220,7 @@ processCandle(Progress s, int side, int back, float limit) =>
             if c < item.zeroPrice
                 s.valid.remove(i)
         changed := true
- 
+
     // Candles to the right that close after the structure completed can still move Fibonacci 0
     if s.valid.size() > 0
         for i = s.valid.size() - 1 to 0
@@ -207,7 +230,16 @@ processCandle(Progress s, int side, int back, float limit) =>
             if w < item.zeroPrice
                 item.zeroPrice := w
                 changed := true
- 
+
+    // Remember the lowest close (highest for sells) after each structure completed. Older structures
+    // have seen every close that newer ones have, so the loop can stop at the first one not beaten.
+    if s.valid.size() > 0
+        for i = s.valid.size() - 1 to 0
+            Structure item = s.valid.get(i)
+            if item.furthestClose <= c
+                break
+            item.furthestClose := c
+
     bool completed = checkCandle(s, side, back, limit)
     if completed
         float tip = side == 1 ? high[back] : -low[back]
@@ -216,13 +248,13 @@ processCandle(Progress s, int side, int back, float limit) =>
     if changed
         refresh(s)
     completed
- 
+
 // ───────────── Drawing ─────────────
 type Drawings
     array<box> boxes
     array<line> lines
     array<label> labels
- 
+
 clearDrawings(Drawings d) =>
     for item in d.boxes
         box.delete(item)
@@ -233,62 +265,84 @@ clearDrawings(Drawings d) =>
     d.boxes.clear()
     d.lines.clear()
     d.labels.clear()
- 
+
+// Every zone and Fibonacci line ends 3 candles past the current candle of the chart
+int zoneEnd = time(timeframe.period, bars_back = -3)
+
 drawZone(Drawings d, Structure s, int side, color col, float ratioA, float ratioB) =>
     float span = s.onePrice - s.zeroPrice
     float priceA = side * (s.zeroPrice + span * ratioA)
     float priceB = side * (s.zeroPrice + span * ratioB)
-    d.boxes.push(box.new(s.zeroTime, math.max(priceA, priceB), time, math.min(priceA, priceB), border_color = na, xloc = xloc.bar_time, bgcolor = color.new(col, zoneFade)))
- 
+    d.boxes.push(box.new(s.zeroTime, math.max(priceA, priceB), zoneEnd, math.min(priceA, priceB), border_color = na, xloc = xloc.bar_time, bgcolor = color.new(col, zoneFade)))
+
 drawStructure(Drawings d, Structure s, int side, color col) =>
-    drawZone(d, s, side, col, 0.618, 0.382)
+    if hasGoldenZone(s)
+        drawZone(d, s, side, col, 0.618, 0.382)
     drawZone(d, s, side, col, 0.236, 0.0)
     for r in RATIOS
         float p = side * (s.zeroPrice + (s.onePrice - s.zeroPrice) * r)
-        d.lines.push(line.new(s.zeroTime, p, time, p, xloc = xloc.bar_time, color = color.new(col, 40), width = 1))
-        d.labels.push(label.new(time, p, str.tostring(r), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(col, 100), textcolor = col, size = size.small))
+        d.lines.push(line.new(s.zeroTime, p, zoneEnd, p, xloc = xloc.bar_time, color = color.new(col, 40), width = 1))
+        d.labels.push(label.new(zoneEnd, p, str.tostring(r), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(col, 100), textcolor = col, size = size.small))
     if showSteps
         float levelPrice = side * s.levelPrice
         d.lines.push(line.new(s.levelTime, levelPrice, s.breakTime, levelPrice, xloc = xloc.bar_time, color = col, style = line.style_dashed, width = 2))
         d.labels.push(label.new(s.levelTime, levelPrice, side == 1 ? "Resistance" : "Support", xloc = xloc.bar_time, style = side == 1 ? label.style_label_down : label.style_label_up, color = color.new(col, 100), textcolor = col, size = size.small))
         d.labels.push(label.new(s.initialTime, na, "Initial break", xloc = xloc.bar_time, yloc = side == 1 ? yloc.belowbar : yloc.abovebar, style = side == 1 ? label.style_label_up : label.style_label_down, color = col, textcolor = color.white, size = size.small))
         d.labels.push(label.new(s.breakTime, na, side == 1 ? "Candle break: BUY" : "Candle break: SELL", xloc = xloc.bar_time, yloc = side == 1 ? yloc.abovebar : yloc.belowbar, style = side == 1 ? label.style_label_down : label.style_label_up, color = col, textcolor = color.white, size = size.small))
- 
+
 // ───────────── Structures on the chart ─────────────
 detect(int side, bool enabled, color col) =>
     var Progress progress = newProgress()
     var Drawings drawn = Drawings.new(array.new<box>(), array.new<line>(), array.new<label>())
     float limit = closeLimit(side)
     bool completed = false
- 
+
     if enabled and barstate.isconfirmed
         completed := processCandle(progress, side, 0, limit)
- 
+
     // Draw the selected structure, or the most recent few when the latest-only option is off
-    if enabled and barstate.islast
+    if enabled and showCurrent and barstate.islast
         clearDrawings(drawn)
         int total = progress.valid.size()
         if total > 0
             for i = total - 1 to math.max(0, total - showCount)
                 drawStructure(drawn, progress.valid.get(i), side, col)
     completed
- 
+
 bool buyStructure = detect(1, showBuy, buyColor)
 bool sellStructure = detect(-1, showSell, sellColor)
- 
-// ───────────── Timeframe table ─────────────
-// Compares the selected buy and the selected sell. The one that completed later wins.
-// 1 = buy, -1 = sell, 0 = none valid
-compareLatest(Progress buy, Progress sell) =>
-    int buyBar = -1
-    int sellBar = -1
-    if not na(buy.current)
-        buyBar := buy.current.breakBar
-    if not na(sell.current)
-        sellBar := sell.current.breakBar
-    buyBar < 0 and sellBar < 0 ? 0 : buyBar > sellBar ? 1 : -1
- 
-latestStructure() =>
+
+// ───────────── Data from each timeframe ─────────────
+// Fibonacci 0 price, Fibonacci 1 price, start time, candle break time and golden ratio zone
+// status of the selected structure
+selectedValues(Progress s, int side) =>
+    float zeroPrice = na
+    float onePrice = na
+    int zeroTime = na
+    int breakTime = na
+    bool golden = false
+    if not na(s.current)
+        zeroPrice := side * s.current.zeroPrice
+        onePrice := side * s.current.onePrice
+        zeroTime := s.current.zeroTime
+        breakTime := s.current.breakTime
+        golden := hasGoldenZone(s.current)
+    [zeroPrice, onePrice, zeroTime, breakTime, golden]
+
+// Older valid structures, newest first, 4 values each: Fibonacci 0, Fibonacci 1, start time, golden ratio zone (1 or 0)
+olderValues(Progress s, int side) =>
+    array<float> values = array.new<float>()
+    int total = s.valid.size()
+    if total > 1
+        for i = total - 2 to math.max(0, total - 51)
+            Structure item = s.valid.get(i)
+            values.push(side * item.zeroPrice)
+            values.push(side * item.onePrice)
+            values.push(item.zeroTime)
+            values.push(hasGoldenZone(item) ? 1.0 : 0.0)
+    values
+
+selectedStructures() =>
     var Progress buy = newProgress()
     var Progress sell = newProgress()
     float buyLimit = closeLimit(1)
@@ -299,48 +353,128 @@ latestStructure() =>
     if bar_index >= 1
         processCandle(buy, 1, 1, buyLimitBefore)
         processCandle(sell, -1, 1, sellLimitBefore)
-    int result = compareLatest(buy, sell)
     // Include the last candle once it has closed (for example when the market is shut)
+    Progress buyNow = buy
+    Progress sellNow = sell
     if barstate.islast and time_close <= timenow
-        Progress buyNow = copyProgress(buy)
-        Progress sellNow = copyProgress(sell)
+        buyNow := copyProgress(buy)
+        sellNow := copyProgress(sell)
         processCandle(buyNow, 1, 0, buyLimit)
         processCandle(sellNow, -1, 0, sellLimit)
-        result := compareLatest(buyNow, sellNow)
-    result
- 
-latestOn(simple string frame) =>
-    request.security(syminfo.tickerid, frame, latestStructure(), calc_bars_count = 5000)
- 
-int minute1 = latestOn("1")
-int minute5 = latestOn("5")
-int minute15 = latestOn("15")
-int minute30 = latestOn("30")
-int hour1 = latestOn("60")
-int hour4 = latestOn("240")
-int day1 = latestOn("1D")
-int week1 = latestOn("1W")
-int month1 = latestOn("1M")
- 
+    [buyZero, buyOne, buyStart, buyBreak, buyGolden] = selectedValues(buyNow, 1)
+    [sellZero, sellOne, sellStart, sellBreak, sellGolden] = selectedValues(sellNow, -1)
+    // Only needed on the last candle, which keeps the script light
+    array<float> buyOlder = na
+    array<float> sellOlder = na
+    if barstate.islast
+        buyOlder := olderValues(buyNow, 1)
+        sellOlder := olderValues(sellNow, -1)
+    [buyZero, buyOne, buyStart, buyBreak, buyGolden, sellZero, sellOne, sellStart, sellBreak, sellGolden, buyOlder, sellOlder]
+
+requestFrame(simple string frame) =>
+    [buyZero, buyOne, buyStart, buyBreak, buyGolden, sellZero, sellOne, sellStart, sellBreak, sellGolden, buyOlder, sellOlder] = request.security(syminfo.tickerid, frame, selectedStructures(), calc_bars_count = 5000)
+    [buyZero, buyOne, buyStart, buyBreak, buyGolden, sellZero, sellOne, sellStart, sellBreak, sellGolden, buyOlder, sellOlder]
+
+[minute1BuyZero, minute1BuyOne, minute1BuyStart, minute1BuyBreak, minute1BuyGolden, minute1SellZero, minute1SellOne, minute1SellStart, minute1SellBreak, minute1SellGolden, minute1BuyOlder, minute1SellOlder] = requestFrame("1")
+[minute5BuyZero, minute5BuyOne, minute5BuyStart, minute5BuyBreak, minute5BuyGolden, minute5SellZero, minute5SellOne, minute5SellStart, minute5SellBreak, minute5SellGolden, minute5BuyOlder, minute5SellOlder] = requestFrame("5")
+[minute15BuyZero, minute15BuyOne, minute15BuyStart, minute15BuyBreak, minute15BuyGolden, minute15SellZero, minute15SellOne, minute15SellStart, minute15SellBreak, minute15SellGolden, minute15BuyOlder, minute15SellOlder] = requestFrame("15")
+[minute30BuyZero, minute30BuyOne, minute30BuyStart, minute30BuyBreak, minute30BuyGolden, minute30SellZero, minute30SellOne, minute30SellStart, minute30SellBreak, minute30SellGolden, minute30BuyOlder, minute30SellOlder] = requestFrame("30")
+[hour1BuyZero, hour1BuyOne, hour1BuyStart, hour1BuyBreak, hour1BuyGolden, hour1SellZero, hour1SellOne, hour1SellStart, hour1SellBreak, hour1SellGolden, hour1BuyOlder, hour1SellOlder] = requestFrame("60")
+[hour4BuyZero, hour4BuyOne, hour4BuyStart, hour4BuyBreak, hour4BuyGolden, hour4SellZero, hour4SellOne, hour4SellStart, hour4SellBreak, hour4SellGolden, hour4BuyOlder, hour4SellOlder] = requestFrame("240")
+[day1BuyZero, day1BuyOne, day1BuyStart, day1BuyBreak, day1BuyGolden, day1SellZero, day1SellOne, day1SellStart, day1SellBreak, day1SellGolden, day1BuyOlder, day1SellOlder] = requestFrame("1D")
+[week1BuyZero, week1BuyOne, week1BuyStart, week1BuyBreak, week1BuyGolden, week1SellZero, week1SellOne, week1SellStart, week1SellBreak, week1SellGolden, week1BuyOlder, week1SellOlder] = requestFrame("1W")
+[month1BuyZero, month1BuyOne, month1BuyStart, month1BuyBreak, month1BuyGolden, month1SellZero, month1SellOne, month1SellStart, month1SellBreak, month1SellGolden, month1BuyOlder, month1SellOlder] = requestFrame("1M")
+
+// ───────────── Zones from other timeframes ─────────────
+var Drawings overlays = Drawings.new(array.new<box>(), array.new<line>(), array.new<label>())
+
+drawOverlay(string name, int side, color col, float zeroPrice, float onePrice, int startTime, bool golden) =>
+    if not na(zeroPrice)
+        int leftTime = math.min(startTime, time)
+        float span = onePrice - zeroPrice
+        string tag = name + (side == 1 ? " BUY" : " SELL")
+        for i = (golden ? 0 : 1) to 1
+            float priceA = zeroPrice + span * (i == 0 ? 0.618 : 0.236)
+            float priceB = zeroPrice + span * (i == 0 ? 0.382 : 0.0)
+            overlays.boxes.push(box.new(leftTime, math.max(priceA, priceB), zoneEnd, math.min(priceA, priceB), border_color = color.new(col, 50), xloc = xloc.bar_time, bgcolor = color.new(col, zoneFade), text = tag, text_size = size.small, text_color = col, text_halign = text.align_right, text_valign = text.align_center))
+        if frameLines
+            for r in RATIOS
+                float p = zeroPrice + span * r
+                overlays.lines.push(line.new(leftTime, p, zoneEnd, p, xloc = xloc.bar_time, color = color.new(col, 40), width = 1))
+                overlays.labels.push(label.new(zoneEnd, p, name + " " + str.tostring(r), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(col, 100), textcolor = col, size = size.small))
+
+// Close of the last finished candle on the timeframe you have open
+float lastClose = barstate.isconfirmed ? close : close[1]
+
+drawFrameSide(string name, int side, color col, float zeroPrice, float onePrice, int startTime, bool golden, array<float> older, bool higher) =>
+    float zeroShown = zeroPrice
+    float oneShown = onePrice
+    int startShown = startTime
+    bool goldenShown = golden
+    if removeCrossed and higher and not na(zeroPrice)
+        if side * lastClose < side * zeroPrice
+            // This chart closed past the whole structure: look for the next valid one beyond price
+            zeroShown := na
+            if not na(older)
+                if older.size() > 0
+                    for i = 0 to older.size() - 1 by 4
+                        if side * lastClose >= side * older.get(i)
+                            zeroShown := older.get(i)
+                            oneShown := older.get(i + 1)
+                            startShown := int(older.get(i + 2))
+                            goldenShown := older.get(i + 3) > 0
+                            break
+        // This chart closed past the golden ratio zone only
+        if not na(zeroShown) and side * lastClose < side * (zeroShown + (oneShown - zeroShown) * 0.382)
+            goldenShown := false
+    drawOverlay(name, side, col, zeroShown, oneShown, startShown, goldenShown)
+
+showFrame(string name, simple string frame, bool ticked, float buyZero, float buyOne, int buyStart, bool buyGolden, array<float> buyOlder, float sellZero, float sellOne, int sellStart, bool sellGolden, array<float> sellOlder) =>
+    bool alreadyDrawn = showCurrent and timeframe.in_seconds(frame) == timeframe.in_seconds()
+    bool higher = timeframe.in_seconds(frame) > timeframe.in_seconds()
+    if ticked and not alreadyDrawn and not (hideHigher and higher)
+        if showBuy
+            drawFrameSide(name, 1, buyColor, buyZero, buyOne, buyStart, buyGolden, buyOlder, higher)
+        if showSell
+            drawFrameSide(name, -1, sellColor, sellZero, sellOne, sellStart, sellGolden, sellOlder, higher)
+
+if barstate.islast
+    clearDrawings(overlays)
+    showFrame("M1", "1", zonesMinute1, minute1BuyZero, minute1BuyOne, minute1BuyStart, minute1BuyGolden, minute1BuyOlder, minute1SellZero, minute1SellOne, minute1SellStart, minute1SellGolden, minute1SellOlder)
+    showFrame("M5", "5", zonesMinute5, minute5BuyZero, minute5BuyOne, minute5BuyStart, minute5BuyGolden, minute5BuyOlder, minute5SellZero, minute5SellOne, minute5SellStart, minute5SellGolden, minute5SellOlder)
+    showFrame("M15", "15", zonesMinute15, minute15BuyZero, minute15BuyOne, minute15BuyStart, minute15BuyGolden, minute15BuyOlder, minute15SellZero, minute15SellOne, minute15SellStart, minute15SellGolden, minute15SellOlder)
+    showFrame("M30", "30", zonesMinute30, minute30BuyZero, minute30BuyOne, minute30BuyStart, minute30BuyGolden, minute30BuyOlder, minute30SellZero, minute30SellOne, minute30SellStart, minute30SellGolden, minute30SellOlder)
+    showFrame("H1", "60", zonesHour1, hour1BuyZero, hour1BuyOne, hour1BuyStart, hour1BuyGolden, hour1BuyOlder, hour1SellZero, hour1SellOne, hour1SellStart, hour1SellGolden, hour1SellOlder)
+    showFrame("H4", "240", zonesHour4, hour4BuyZero, hour4BuyOne, hour4BuyStart, hour4BuyGolden, hour4BuyOlder, hour4SellZero, hour4SellOne, hour4SellStart, hour4SellGolden, hour4SellOlder)
+    showFrame("D", "1D", zonesDay1, day1BuyZero, day1BuyOne, day1BuyStart, day1BuyGolden, day1BuyOlder, day1SellZero, day1SellOne, day1SellStart, day1SellGolden, day1SellOlder)
+    showFrame("W", "1W", zonesWeek1, week1BuyZero, week1BuyOne, week1BuyStart, week1BuyGolden, week1BuyOlder, week1SellZero, week1SellOne, week1SellStart, week1SellGolden, week1SellOlder)
+    showFrame("M", "1M", zonesMonth1, month1BuyZero, month1BuyOne, month1BuyStart, month1BuyGolden, month1BuyOlder, month1SellZero, month1SellOne, month1SellStart, month1SellGolden, month1SellOlder)
+
+// ───────────── Table ─────────────
 // Columns 0 and 3 and rows 0 and 10 are invisible spacers, used to move the table off the edge
 var table board = table.new(tablePlace, 4, 11, border_width = 1)
- 
-showRow(int row, string name, int latest) =>
+
+// The structure that completed later wins. 1 = buy, -1 = sell, 0 = none valid
+compareLatest(int buyBreak, int sellBreak) =>
+    na(buyBreak) and na(sellBreak) ? 0 : nz(buyBreak, -1) > nz(sellBreak, -1) ? 1 : -1
+
+showRow(int row, string name, int buyBreak, int sellBreak) =>
+    int latest = compareLatest(buyBreak, sellBreak)
     string result = latest == 1 ? "BUY" : latest == -1 ? "SELL" : "NONE"
     color back = latest == 1 ? buyColor : latest == -1 ? sellColor : color.gray
     table.cell(board, 1, row + 1, name, text_color = color.white, bgcolor = #2A2E39)
     table.cell(board, 2, row + 1, result, text_color = color.white, bgcolor = back)
- 
+
 if showTable and barstate.islast
-    showRow(0, "M1", minute1)
-    showRow(1, "M5", minute5)
-    showRow(2, "M15", minute15)
-    showRow(3, "M30", minute30)
-    showRow(4, "H1", hour1)
-    showRow(5, "H4", hour4)
-    showRow(6, "D", day1)
-    showRow(7, "W", week1)
-    showRow(8, "M", month1)
+    showRow(0, "M1", minute1BuyBreak, minute1SellBreak)
+    showRow(1, "M5", minute5BuyBreak, minute5SellBreak)
+    showRow(2, "M15", minute15BuyBreak, minute15SellBreak)
+    showRow(3, "M30", minute30BuyBreak, minute30SellBreak)
+    showRow(4, "H1", hour1BuyBreak, hour1SellBreak)
+    showRow(5, "H4", hour4BuyBreak, hour4SellBreak)
+    showRow(6, "D", day1BuyBreak, day1SellBreak)
+    showRow(7, "W", week1BuyBreak, week1SellBreak)
+    showRow(8, "M", month1BuyBreak, month1SellBreak)
     if tableSide > 0 and str.contains(tablePlace, "left")
         table.cell(board, 0, 1, "", width = tableSide)
     if tableSide > 0 and str.contains(tablePlace, "right")
@@ -349,8 +483,7 @@ if showTable and barstate.islast
         table.cell(board, 1, 0, "", height = tableVertical)
     if tableVertical > 0 and str.contains(tablePlace, "bottom")
         table.cell(board, 1, 10, "", height = tableVertical)
- 
+
 // ───────────── Alerts ─────────────
 alertcondition(buyStructure, "Buy structure", "Buy structure completed on {{ticker}} {{interval}}, close {{close}}")
 alertcondition(sellStructure, "Sell structure", "Sell structure completed on {{ticker}} {{interval}}, close {{close}}")
- 
