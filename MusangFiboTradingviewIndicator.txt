@@ -1,0 +1,356 @@
+//@version=6
+indicator("Fib v0", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 1010)
+ 
+// BUY STRUCTURE
+//   1. Initial break: a green candle closes above the open of the lowest red candle.
+//      Lowest red candle = the red candle with the lowest close (wicks are ignored).
+//   2. Resistance: from the lowest red candle, look left to the next green candle
+//      followed by a red candle whose level is above the open of the lowest red candle.
+//      Level = green close or red open, whichever is higher. It is then locked.
+//   3. Candle break: a candle closes above that resistance. If the initial break
+//      candle already closes above it, that one candle completes both steps.
+//   Fibonacci: 1 = top wick of the candle that breaks the resistance,
+//              0 = lowest wick among the lowest red candle, the 3 candles to its
+//              left and the 3 candles to its right.
+//
+//   Selected: the most recent structure that is still valid. A newer one always takes over,
+//   even if its wick went past Fibonacci 0 of the older one.
+//   Invalidated: a candle closes below Fibonacci 0. The structure and its zones are removed,
+//   and the previous buy structure below that is still valid takes its place.
+//
+// SELL STRUCTURE is the exact mirror.
+//
+// Everything is confirmed on candle close. If a structure completes before the 3 candles
+// to the right have closed, Fibonacci 0 can still move until they do. After that it is fixed.
+ 
+// ───────────── Settings ─────────────
+string GROUP_RULES = "Structure rules"
+string GROUP_LOOK  = "Display"
+string GROUP_FIBONACCI = "Fibonacci values to show"
+string GROUP_TABLE = "Timeframe table"
+ 
+int swingBars = input.int(10, "Lowest / highest candle lookback", minval = 1, maxval = 500, group = GROUP_RULES, tooltip = "Buy: the red candle must have the lowest close of all red candles in this many bars.\nSell: the green candle must have the highest close of all green candles in this many bars.\nHigher number = fewer, bigger structures.")
+int searchBars = input.int(300, "Maximum bars to look left for resistance / support", minval = 5, maxval = 1000, group = GROUP_RULES)
+int wickBars = input.int(3, "Candles to check on each side for Fibonacci 0", minval = 0, maxval = 50, group = GROUP_RULES)
+ 
+bool showBuy = input.bool(true, "Show buy structures", group = GROUP_LOOK)
+bool showSell = input.bool(true, "Show sell structures", group = GROUP_LOOK)
+bool latestOnly = input.bool(true, "Only show the latest buy and sell structure", group = GROUP_LOOK, tooltip = "On: whichever timeframe you open, the chart shows 1 buy structure and 1 sell structure: the most recent ones that are still valid.\nOff: the chart shows as many valid structures as you set below.")
+int keepCount = input.int(3, "Structures to show for each side (when the option above is off)", minval = 1, maxval = 18, group = GROUP_LOOK)
+int showCount = latestOnly ? 1 : keepCount
+bool showSteps = input.bool(true, "Show step labels", group = GROUP_LOOK)
+color buyColor = input.color(color.blue, "Buy colour", group = GROUP_LOOK)
+color sellColor = input.color(color.red, "Sell colour", group = GROUP_LOOK)
+int zoneFade = input.int(80, "Zone transparency", minval = 0, maxval = 100, group = GROUP_LOOK)
+ 
+bool show0_0 = input.bool(true, "0", group = GROUP_FIBONACCI, tooltip = "Each tick box shows or hides the line and number for that value. The coloured zones stay on the chart.")
+bool show0_236 = input.bool(true, "0.236", group = GROUP_FIBONACCI)
+bool show0_382 = input.bool(true, "0.382", group = GROUP_FIBONACCI)
+bool show0_5 = input.bool(true, "0.5", group = GROUP_FIBONACCI)
+bool show0_618 = input.bool(true, "0.618", group = GROUP_FIBONACCI)
+bool show1_0 = input.bool(true, "1", group = GROUP_FIBONACCI)
+bool show1_618 = input.bool(true, "1.618", group = GROUP_FIBONACCI)
+bool show2_618 = input.bool(true, "2.618", group = GROUP_FIBONACCI)
+bool show3_618 = input.bool(true, "3.618", group = GROUP_FIBONACCI)
+bool show4_236 = input.bool(true, "4.236", group = GROUP_FIBONACCI)
+ 
+bool showTable = input.bool(true, "Show table", group = GROUP_TABLE)
+string tablePlace = input.string(position.top_right, "Table starting position", options = [position.top_left, position.top_center, position.top_right, position.middle_left, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = GROUP_TABLE)
+int tableSide = input.int(0, "Move away from the left or right edge (percent)", minval = 0, maxval = 90, group = GROUP_TABLE, tooltip = "0 keeps the table at the edge. A higher number moves it towards the other side of the chart.\nWorks with every starting position except top_center and bottom_center.")
+int tableVertical = input.int(0, "Move away from the top or bottom edge (percent)", minval = 0, maxval = 90, group = GROUP_TABLE, tooltip = "0 keeps the table at the edge. A higher number moves it towards the middle and then the other end of the chart.\nWorks with every starting position except middle_left and middle_right.")
+ 
+var array<float> RATIOS = array.new<float>()
+if barstate.isfirst
+    if show0_0
+        RATIOS.push(0.0)
+    if show0_236
+        RATIOS.push(0.236)
+    if show0_382
+        RATIOS.push(0.382)
+    if show0_5
+        RATIOS.push(0.5)
+    if show0_618
+        RATIOS.push(0.618)
+    if show1_0
+        RATIOS.push(1.0)
+    if show1_618
+        RATIOS.push(1.618)
+    if show2_618
+        RATIOS.push(2.618)
+    if show3_618
+        RATIOS.push(3.618)
+    if show4_236
+        RATIOS.push(4.236)
+ 
+// ───────────── Structure rules ─────────────
+// side = 1 for buy, -1 for sell. Sell prices are flipped to negative inside the rules,
+// so the same buy rules find the mirrored sell structure.
+type Structure
+    float zeroPrice                 // Fibonacci 0
+    float onePrice                  // Fibonacci 1
+    int zeroTime
+    int wickEndBar                  // last candle that can still move Fibonacci 0
+    float levelPrice                // broken resistance (support)
+    int levelTime
+    int initialTime
+    int breakTime
+    int breakBar
+ 
+type Progress
+    int stage = 0                   // 0 = waiting for initial break, 1 = waiting for candle break
+    float originOpen = na           // open of the lowest red (highest green) candle
+    float originClose = na          // its close
+    float zeroWick = na             // lowest (highest) wick around it, used for Fibonacci 0
+    int originBar = na
+    int originTime = na
+    int initialTime = na
+    float level = na                // locked resistance (support)
+    int levelTime = na
+    array<Structure> valid          // completed structures that are not invalidated, oldest first
+    Structure current               // the selected one: the most recent
+    float guard = na                // the first Fibonacci 0 that price would close past
+ 
+// Lowest close of the red candles (highest close of the green candles) in the lookback
+closeLimit(int side) =>
+    ta.lowest(side * close < side * open ? side * close : 1e15, swingBars)
+ 
+// Applies the rules to the candle that is "back" candles ago. Returns true when a structure completes.
+checkCandle(Progress s, int side, int back, float limit) =>
+    int bar = bar_index - back
+    float o = side * open[back]
+    float c = side * close[back]
+    float w = side == 1 ? low[back] : -high[back]
+    bool completed = false
+ 
+    if c < o and c <= limit and (na(s.originClose) or c < s.originClose)
+        // New lowest red (highest green) candle: start again from it
+        s.stage := 0
+        s.originOpen := o
+        s.originClose := c
+        s.originBar := bar
+        s.originTime := time[back]
+        // Fibonacci 0: this candle and the candles to its left
+        s.zeroWick := w
+        int leftBars = math.min(wickBars, bar)
+        if leftBars >= 1
+            for i = 1 to leftBars
+                s.zeroWick := math.min(s.zeroWick, side == 1 ? low[back + i] : -high[back + i])
+        // Step 2: walk left to the next pair beyond its open, then lock it
+        s.level := na
+        s.levelTime := na
+        int lastBar = math.min(searchBars, bar - 1)
+        if lastBar >= 1
+            for i = back + 1 to back + lastBar
+                if side * close[i + 1] > side * open[i + 1] and side * close[i] < side * open[i]
+                    float pairLevel = math.max(side * close[i + 1], side * open[i])
+                    if pairLevel > o
+                        s.level := pairLevel
+                        s.levelTime := time[i + 1]
+                        break
+    else if not na(s.originClose)
+        // Fibonacci 0: the candles to its right
+        if bar - s.originBar <= wickBars
+            s.zeroWick := math.min(s.zeroWick, w)
+        // Step 1: initial break
+        if s.stage == 0 and c > o and c > s.originOpen
+            s.stage := 1
+            s.initialTime := time[back]
+        // Step 3: candle break (can be the same candle as the initial break)
+        if s.stage == 1 and (na(s.level) or c > s.level)
+            // With no level on the left there is nothing to break, so no structure
+            completed := not na(s.level)
+            s.stage := 0
+            s.originClose := na
+    completed
+ 
+// Selects the most recent valid structure and refreshes the first price that would invalidate one
+refresh(Progress s) =>
+    s.guard := na
+    for item in s.valid
+        s.guard := na(s.guard) ? item.zeroPrice : math.max(s.guard, item.zeroPrice)
+    s.current := na
+    if s.valid.size() > 0
+        s.current := s.valid.last()
+ 
+newProgress() =>
+    Progress.new(valid = array.new<Structure>())
+ 
+copyProgress(Progress source) =>
+    Progress result = Progress.copy(source)
+    result.valid := array.new<Structure>()
+    for item in source.valid
+        result.valid.push(Structure.copy(item))
+    refresh(result)
+    result
+ 
+// Handles one closed candle: invalidation first, then Fibonacci 0 updates, then new structures
+processCandle(Progress s, int side, int back, float limit) =>
+    int bar = bar_index - back
+    float c = side * close[back]
+    float w = side == 1 ? low[back] : -high[back]
+    bool changed = false
+ 
+    // A close past Fibonacci 0 invalidates the structure
+    if s.valid.size() > 0 and c < s.guard
+        for i = s.valid.size() - 1 to 0
+            Structure item = s.valid.get(i)
+            if c < item.zeroPrice
+                s.valid.remove(i)
+        changed := true
+ 
+    // Candles to the right that close after the structure completed can still move Fibonacci 0
+    if s.valid.size() > 0
+        for i = s.valid.size() - 1 to 0
+            Structure item = s.valid.get(i)
+            if item.wickEndBar < bar
+                break
+            if w < item.zeroPrice
+                item.zeroPrice := w
+                changed := true
+ 
+    bool completed = checkCandle(s, side, back, limit)
+    if completed
+        float tip = side == 1 ? high[back] : -low[back]
+        s.valid.push(Structure.new(s.zeroWick, tip, s.originTime, s.originBar + wickBars, s.level, s.levelTime, s.initialTime, time[back], bar))
+        changed := true
+    if changed
+        refresh(s)
+    completed
+ 
+// ───────────── Drawing ─────────────
+type Drawings
+    array<box> boxes
+    array<line> lines
+    array<label> labels
+ 
+clearDrawings(Drawings d) =>
+    for item in d.boxes
+        box.delete(item)
+    for item in d.lines
+        line.delete(item)
+    for item in d.labels
+        label.delete(item)
+    d.boxes.clear()
+    d.lines.clear()
+    d.labels.clear()
+ 
+drawZone(Drawings d, Structure s, int side, color col, float ratioA, float ratioB) =>
+    float span = s.onePrice - s.zeroPrice
+    float priceA = side * (s.zeroPrice + span * ratioA)
+    float priceB = side * (s.zeroPrice + span * ratioB)
+    d.boxes.push(box.new(s.zeroTime, math.max(priceA, priceB), time, math.min(priceA, priceB), border_color = na, xloc = xloc.bar_time, bgcolor = color.new(col, zoneFade)))
+ 
+drawStructure(Drawings d, Structure s, int side, color col) =>
+    drawZone(d, s, side, col, 0.618, 0.382)
+    drawZone(d, s, side, col, 0.236, 0.0)
+    for r in RATIOS
+        float p = side * (s.zeroPrice + (s.onePrice - s.zeroPrice) * r)
+        d.lines.push(line.new(s.zeroTime, p, time, p, xloc = xloc.bar_time, color = color.new(col, 40), width = 1))
+        d.labels.push(label.new(time, p, str.tostring(r), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(col, 100), textcolor = col, size = size.small))
+    if showSteps
+        float levelPrice = side * s.levelPrice
+        d.lines.push(line.new(s.levelTime, levelPrice, s.breakTime, levelPrice, xloc = xloc.bar_time, color = col, style = line.style_dashed, width = 2))
+        d.labels.push(label.new(s.levelTime, levelPrice, side == 1 ? "Resistance" : "Support", xloc = xloc.bar_time, style = side == 1 ? label.style_label_down : label.style_label_up, color = color.new(col, 100), textcolor = col, size = size.small))
+        d.labels.push(label.new(s.initialTime, na, "Initial break", xloc = xloc.bar_time, yloc = side == 1 ? yloc.belowbar : yloc.abovebar, style = side == 1 ? label.style_label_up : label.style_label_down, color = col, textcolor = color.white, size = size.small))
+        d.labels.push(label.new(s.breakTime, na, side == 1 ? "Candle break: BUY" : "Candle break: SELL", xloc = xloc.bar_time, yloc = side == 1 ? yloc.abovebar : yloc.belowbar, style = side == 1 ? label.style_label_down : label.style_label_up, color = col, textcolor = color.white, size = size.small))
+ 
+// ───────────── Structures on the chart ─────────────
+detect(int side, bool enabled, color col) =>
+    var Progress progress = newProgress()
+    var Drawings drawn = Drawings.new(array.new<box>(), array.new<line>(), array.new<label>())
+    float limit = closeLimit(side)
+    bool completed = false
+ 
+    if enabled and barstate.isconfirmed
+        completed := processCandle(progress, side, 0, limit)
+ 
+    // Draw the selected structure, or the most recent few when the latest-only option is off
+    if enabled and barstate.islast
+        clearDrawings(drawn)
+        int total = progress.valid.size()
+        if total > 0
+            for i = total - 1 to math.max(0, total - showCount)
+                drawStructure(drawn, progress.valid.get(i), side, col)
+    completed
+ 
+bool buyStructure = detect(1, showBuy, buyColor)
+bool sellStructure = detect(-1, showSell, sellColor)
+ 
+// ───────────── Timeframe table ─────────────
+// Compares the selected buy and the selected sell. The one that completed later wins.
+// 1 = buy, -1 = sell, 0 = none valid
+compareLatest(Progress buy, Progress sell) =>
+    int buyBar = -1
+    int sellBar = -1
+    if not na(buy.current)
+        buyBar := buy.current.breakBar
+    if not na(sell.current)
+        sellBar := sell.current.breakBar
+    buyBar < 0 and sellBar < 0 ? 0 : buyBar > sellBar ? 1 : -1
+ 
+latestStructure() =>
+    var Progress buy = newProgress()
+    var Progress sell = newProgress()
+    float buyLimit = closeLimit(1)
+    float sellLimit = closeLimit(-1)
+    float buyLimitBefore = buyLimit[1]
+    float sellLimitBefore = sellLimit[1]
+    // The previous candle is always closed, so it is safe on every timeframe
+    if bar_index >= 1
+        processCandle(buy, 1, 1, buyLimitBefore)
+        processCandle(sell, -1, 1, sellLimitBefore)
+    int result = compareLatest(buy, sell)
+    // Include the last candle once it has closed (for example when the market is shut)
+    if barstate.islast and time_close <= timenow
+        Progress buyNow = copyProgress(buy)
+        Progress sellNow = copyProgress(sell)
+        processCandle(buyNow, 1, 0, buyLimit)
+        processCandle(sellNow, -1, 0, sellLimit)
+        result := compareLatest(buyNow, sellNow)
+    result
+ 
+latestOn(simple string frame) =>
+    request.security(syminfo.tickerid, frame, latestStructure(), calc_bars_count = 5000)
+ 
+int minute1 = latestOn("1")
+int minute5 = latestOn("5")
+int minute15 = latestOn("15")
+int minute30 = latestOn("30")
+int hour1 = latestOn("60")
+int hour4 = latestOn("240")
+int day1 = latestOn("1D")
+int week1 = latestOn("1W")
+int month1 = latestOn("1M")
+ 
+// Columns 0 and 3 and rows 0 and 10 are invisible spacers, used to move the table off the edge
+var table board = table.new(tablePlace, 4, 11, border_width = 1)
+ 
+showRow(int row, string name, int latest) =>
+    string result = latest == 1 ? "BUY" : latest == -1 ? "SELL" : "NONE"
+    color back = latest == 1 ? buyColor : latest == -1 ? sellColor : color.gray
+    table.cell(board, 1, row + 1, name, text_color = color.white, bgcolor = #2A2E39)
+    table.cell(board, 2, row + 1, result, text_color = color.white, bgcolor = back)
+ 
+if showTable and barstate.islast
+    showRow(0, "M1", minute1)
+    showRow(1, "M5", minute5)
+    showRow(2, "M15", minute15)
+    showRow(3, "M30", minute30)
+    showRow(4, "H1", hour1)
+    showRow(5, "H4", hour4)
+    showRow(6, "D", day1)
+    showRow(7, "W", week1)
+    showRow(8, "M", month1)
+    if tableSide > 0 and str.contains(tablePlace, "left")
+        table.cell(board, 0, 1, "", width = tableSide)
+    if tableSide > 0 and str.contains(tablePlace, "right")
+        table.cell(board, 3, 1, "", width = tableSide)
+    if tableVertical > 0 and str.contains(tablePlace, "top")
+        table.cell(board, 1, 0, "", height = tableVertical)
+    if tableVertical > 0 and str.contains(tablePlace, "bottom")
+        table.cell(board, 1, 10, "", height = tableVertical)
+ 
+// ───────────── Alerts ─────────────
+alertcondition(buyStructure, "Buy structure", "Buy structure completed on {{ticker}} {{interval}}, close {{close}}")
+alertcondition(sellStructure, "Sell structure", "Sell structure completed on {{ticker}} {{interval}}, close {{close}}")
+ 
